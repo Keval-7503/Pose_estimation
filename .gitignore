@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments and local setup
+.venv/
+venv/
+env.local.ps1
+env.local.ps1`
+.env
+
+# Generated datasets and reports
+dataset/
+reports/
+pose/reports/
+outputs/*
+!outputs/linkedin_assets/
+outputs/linkedin_assets/rendered_dataset/
+!outputs/linkedin_assets/linkedin_config.yaml
+!outputs/linkedin_assets/linkedin_post_draft.md
+!outputs/linkedin_assets/pose6d_xai_linkedin_demo.gif
+!outputs/linkedin_assets/pose6d_xai_linkedin_demo.mp4
+
+# Blender/runtime artifacts
+*.blend1
+*.blend2
+*.exr
+
+# OS/editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

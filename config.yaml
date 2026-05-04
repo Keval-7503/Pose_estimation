@@ -1,0 +1,20 @@
+dataset_root: ".\\dataset"
+classes: ["chain", "toy_train", "robotic_arm"]
+camera_preset: "kinect"   # options: kinect | ribeiro
+resolution:
+  kinect: {width: 640, height: 480, fx: 577.5, fy: 577.5, cx: 319.5, cy: 239.5, sensor_width_mm: 36.0, sensor_height_mm: 24.0}
+  ribeiro: {width: 256, height: 256, fx: 900.0,  fy: 900.0,  cx: 128.0,  cy: 128.0,  sensor_width_mm: 36.0, sensor_height_mm: 24.0}
+counts_per_class:
+  total: 1000        # total images per class across clean+occluded
+  clean_ratio: 0.5   # proportion of clean images (rest are occluded)
+split: {train: 0.70, val: 0.15, test: 0.15}
+occlusion:
+  target_min: 0.30   # 30%
+  target_max: 0.40   # 40%
+render:
+  engine: "eevee"    # eevee | cycles
+  cycles_samples: 48
+  use_denoise: true
+random:
+  seed: 7
+

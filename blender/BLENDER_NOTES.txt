@@ -1,0 +1,121 @@
+Pose6D Blender Pipeline — Step‑by‑Step Notes (Windows)
+
+Purpose
+- Generate paired clean/occluded image sets for elongated objects (chain, toy_train, robotic_arm) with exact camera intrinsics, depth in meters, PNG‑16 instance IDs, and JSON annotations. These notes answer “what Blender does, how it renders, why it takes time, and how occlusion/materials work”.
+
+High‑Level Flow
+1) Launch headless Blender via PowerShell (`run_all.ps1`).
+2) Read config.yaml (counts, splits, camera preset, occlusion targets, engine).
+3) For each class and split:
+   - Build the object (procedural meshes) and camera from exact intrinsics.
+   - Randomize lights, object pose, and camera orbit.
+   - Render a CLEAN frame (RGB, MASK, DEPTH + JSON).
+   - Add randomized occluders; iterate until occlusion falls in 30–40% (±0.02), then render OCCLUDED with the same pose.
+4) Repeat for all samples, write manifest and camera_model.json.
+
+Engines and Why Runtime Varies
+- Eevee (default): real‑time rasterization; fast (often ~0.2–1.0 s/frame at 640×480) but less physically accurate shadows/indirect lighting.
+- Cycles (optional): path tracing; slower (seconds per frame), cleaner reflections/soft shadows, better realism. We default to 32–64 spp with denoising; raising samples increases time.
+- Time drivers: sample count, resolution, number/complexity of materials and occluders, GPU availability, denoising, and file I/O (EXR write is larger/slower than PNG).
+
+Camera Model (Exact K)
+- Config examples:
+  - kinect: 640×480, fx=fy=577.5, cx=319.5, cy=239.5, sensor 36×24 mm
+  - ribeiro: 256×256, fx=fy=900, cx=cy=128, sensor 36×24 mm
+- We compute Blender focal length in mm from desired fx:
+  f_mm = fx * sensor_width_mm / image_width_px
+- In `camera.py` we set:
+  - `Camera.lens = f_mm`
+  - `sensor_width/height = sensor_width_mm/sensor_height_mm`
+  - Clipping: start=0.05 m, end=100 m
+- We also lock resolution (render.resolution_x/y) and store K in JSON per frame and top‑level `camera_model.json`.
+
+Objects and IDs (pass_index)
+- Chain (class_id=11): 9 torus rings joined into one rigid object; keypoints = ring centers.
+- Toy Train (class_id=21): fused cuboid body + roof cylinder; keypoints = corners/roof.
+- Robotic Arm (class_id=31): base cylinder + 2 links + tool tip; keypoints = base center, joints, tip. We export base link pose; per‑link optional.
+- Each object’s mesh gets `pass_index = class_id` so the Index pass encodes class IDs directly into the mask (16‑bit PNG keeps integers intact).
+
+Materials and Textures
+- Procedural Principled BSDF with randomized base color, metallic, roughness.
+- Optional Noise texture multiplied over base for visual variation; realistic enough for synthetic training while staying fast.
+- Lights use Kelvin→RGB; we spawn 2–3 area lights with random power (≈50–200 W) and color temperature (~3500–6500 K).
+
+Occluders and Occlusion Control
+- We procedurally add occluders: cubes, cylinders, spheres, and planes (“cards”). Every occluder has `pass_index=99` so the mask includes ID=99 for occluding pixels.
+- Placement: random position/rotation “in front” of the camera near the object (positive camera Z, within a typical 0.3–0.7 m range).
+- Measuring visibility: we wire the Compositor’s Render Layers ‘Index’ output into a Viewer node and count viewer pixels equal to the target class_id. We first render a “clean” snapshot to measure baseline visible pixel count; then add occluders iteratively, re‑rendering quickly until the occlusion ratio (1 − visible/clean_visible) falls in [target_min−0.02, target_max+0.02] = [0.28, 0.42] by default.
+- This ensures per‑image occlusion sits near 30–40%.
+
+Compositor and Outputs
+- We enable and route three passes from Render Layers:
+  - Image → RGB PNG (8‑bit).
+  - Index (a.k.a. IndexOB) → MASK PNG‑16 (contains integer IDs: 0 background, class_id (11/21/31), 99 for occluders).
+  - Depth (linear meters) → OpenEXR 32‑bit float (.exr). Depth uses Blender’s Z/Depth pass; we rely on it being in meters under our clipping.
+- File Output nodes named `RGB_OUT`, `MASK_OUT`, `DEPTH_OUT` are created once; per sample we programmatically set their base_path to `.../rgb`, `.../mask`, `.../depth`.
+- Filenames use Blender’s `######` pattern; we also set the scene frame to that index so all three outputs line up (e.g., 000001).
+
+Per‑Sample Workflow (what happens on each image)
+1) Randomize object pose in a small workspace and camera orbit (radius/elevation/azimuth jitter).
+2) CLEAN pass:
+   - Set outputs to `.../clean/{rgb,mask,depth}`.
+   - Render once; record Viewer mask to compute bbox; write JSON with K, T_wc, object T_wo, keypoints_3D and projected 2D, bbox.
+3) OCCLUDED pass (same pose):
+   - Set outputs to `.../occluded/{rgb,mask,depth}`.
+   - Render clean baseline to count visible pixels of the target ID.
+   - Add occluders with ID=99 until occlusion ratio is in range; render final; compute bbox; write JSON.
+
+Why It Takes Time
+- Rendering: even Eevee must shade, rasterize, and write three outputs.
+- Occlusion search: we re‑render low‑overhead previews a few times while placing occluders to hit the 30–40% target; this adds iterations (often 1–6 attempts).
+- File I/O: writing EXR depth can dominate small scenes; SSDs help.
+- Denoising (Cycles): an extra compute step; GPU recommended.
+- Rule of thumb on a mid‑range GPU (Windows, 640×480):
+  - Eevee: ~0.2–1.0 s/frame (clean), + ~0.2–1.5 s for occlusion search.
+  - Cycles (32–64 spp + denoise): ~2–10 s/frame depending on GPU, materials, and lights.
+
+Reproducibility and Randomness
+- `random.seed` set from config; per sample we also derive a pose seed so the corresponding clean/occluded frames share the same pose.
+- Change `random.seed` in `config.yaml` to replicate or diversify datasets.
+
+Depth and Masks — Precision Choices
+- Mask → PNG‑16: preserves integer IDs exactly (no /255 scaling) and small file sizes; perfect for semantic/instance segmentation.
+- Depth → OpenEXR 32‑bit float, linear meters: avoids quantization; directly usable for back‑projection and ICP.
+
+Where Files Go
+- Per class and pass: `dataset\{class}\{clean|occluded}\{train|val|test}\{rgb|mask|depth|ann}`
+- Top‑level: `dataset\camera_model.json`, `dataset\manifest.json`
+
+How to Speed Up When Testing
+- Switch to Eevee: `./run_all.ps1 -Engine eevee`.
+- Reduce total images in `config.yaml` (e.g., 60 per class with 50/50 clean/occluded).
+- Lower resolution (use `ribeiro` 256×256).
+- For Cycles, reduce `render.cycles_samples` (e.g., 16–32) and keep `use_denoise: true`.
+
+Common Questions
+Q: Why not store masks in 8‑bit?
+A: Class IDs must remain integers (0, 11, 21, 31, 99). 8‑bit can store up to 255 but many pipelines accidentally normalize; PNG‑16 avoids precision loss and normalization pitfalls.
+
+Q: Is depth camera‑space Z or Euclidean distance?
+A: We export the render ‘Depth’ (linear Z in meters). Use K to back‑project: X=(u−cx)Z/fx, Y=(v−cy)Z/fy.
+
+Q: How are keypoints projected?
+A: From object‑local keypoints → world via object transform → camera frame via inverse camera transform → project using K.
+
+Q: Why occasionally more occluders than expected?
+A: The controller places until the measured occlusion is within tolerance; some shapes don’t contribute much area, so it tries several.
+
+Blender‑Python Environment
+- Blender uses its own Python and site‑packages. We install only minimal extras there (PyYAML) via `install_blender_deps.ps1`.
+- All other Python tooling (OpenCV/Open3D) runs in your external venv (not inside Blender).
+
+Troubleshooting
+- “Depth/Z socket not found”: Blender 4.x renamed ‘Z’ to ‘Depth’; the compositor dynamically resolves sockets, so this is handled.
+- “yaml not found”: Install into Blender with `install_blender_deps.ps1`.
+- “No images generated”: Ensure `run_all.ps1` is pointed to your Blender folder or exe, and give the render a few minutes (Cycles is slower).
+
+Exact Commands (PowerShell)
+- One‑time Blender‑Python deps: `./install_blender_deps.ps1 -BlenderPath "C:\\Path\\To\\BlenderFolderOrExe"`
+- Generate dataset: `./run_all.ps1 -Engine eevee` (or `-Engine cycles`)
+- Sanity: `cd ..\tools; python sanity_check.py`
+
